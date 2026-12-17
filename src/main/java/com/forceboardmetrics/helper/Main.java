@@ -7,7 +7,7 @@ import com.forceboardmetrics.helper.boards.fake.FakeBoard;
 /**
  * MVP entry point: Stream simulated weight data in kilograms.
  * Connect to localhost:9090 to get:
- *   - GET /status: board connection status
+ *   - GET /status: board connection status and collection stats
  *   - GET /readings: sensor values in kg
  */
 public class Main {
@@ -20,21 +20,37 @@ public class Main {
         // Create the app manager (simplified pipeline: Board → Calibration → API)
         SimplifiedAppManager app = new SimplifiedAppManager(board, calibration, 9090);
 
-        // Start the HTTP API server
-        app.start();
-        System.out.println("API server started on http://127.0.0.1:9090");
+        // Setup shutdown hook
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println("\nShutting down...");
+            app.stop();
+            System.out.println("Done.");
+        }));
 
-        // Start collecting and simulating
-        app.startCollecting();
-        System.out.println("Board connected and simulating. Endpoints:");
-        System.out.println("  GET http://127.0.0.1:9090/status   - board status");
-        System.out.println("  GET http://127.0.0.1:9090/readings  - sensor values in kg");
+        try {
+            // Start the HTTP API server
+            app.start();
+            System.out.println("API server started on http://127.0.0.1:9090");
+            System.out.println("Endpoints:");
+            System.out.println("  GET  /status   - board status and collection stats");
+            System.out.println("  GET  /readings - sensor values in kg (drains buffer)");
+            System.out.println("  GET  /boards   - available boards");
+            System.out.println();
 
-        // Run for 30 seconds as a demo
-        Thread.sleep(30000);
+            // Start collecting and simulating
+            app.startCollecting();
+            System.out.println("Connected to board and starting collection...");
+            
+            board.startRealisticSimulation();
+            System.out.println("Simulating realistic weight shifts (centered → left → right → repeat)");
 
-        // Cleanup
-        app.stop();
-        System.out.println("Done. Collected " + app.getCollector().getReadingCount() + " readings.");
+            System.out.println("\nData flow: FakeBoard → Calibration → HTTP API");
+            System.out.println("Server running. Press Ctrl+C to stop.\n");
+            Thread.currentThread().join();
+        } catch (Exception e) {
+            System.err.println("Error: " + e.getMessage());
+            e.printStackTrace();
+            System.exit(1);
+        }
     }
 }
