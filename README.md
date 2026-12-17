@@ -2,7 +2,7 @@
 
 A lightweight Java desktop service that communicates with Forceboard hardware, collects and processes real-time sensor measurements, and exposes them to the Forceboard Metrics web app via a local HTTP/WebSocket API.
 
-**Current Status**: MVP complete with simulated board, full data pipeline, HTTP API, and comprehensive test coverage.
+**Current Status**: MVP complete with simulated board, full data pipeline, HTTP API, WebSocket streaming, and comprehensive test coverage.
 
 ## Quick Start
 
@@ -13,13 +13,15 @@ A lightweight Java desktop service that communicates with Forceboard hardware, c
 
 ### Run the Demo
 ```bash
-./run-demo.sh
+./gradlew fatJar
+java -jar build/libs/forceboard-metrics-helper-0.1.0-SNAPSHOT-fat.jar
 ```
 
-This starts the system with a simulated Wii Balance Board generating realistic weight-shift data at ~100 Hz.
+This starts the system with a simulated Wii Balance Board generating realistic weight-shift data at ~100 Hz on both HTTP and WebSocket.
 
 ### Test the API
-In another terminal:
+
+**HTTP Polling:**
 ```bash
 # Check connection status
 curl http://127.0.0.1:9090/status
@@ -31,6 +33,14 @@ curl http://127.0.0.1:9090/readings
 curl http://127.0.0.1:9090/boards
 ```
 
+**WebSocket Streaming:**
+Open `test-websocket.html` in a browser and connect to `ws://127.0.0.1:9091/readings` for real-time visualization.
+
+Or use `websocat`:
+```bash
+websocat ws://127.0.0.1:9091/readings
+```
+
 ## Architecture
 
 The helper is split into distinct components that communicate through well-defined interfaces:
@@ -40,10 +50,9 @@ FakeBoard (simulated hardware)
   ↓ BoardReading every 10ms
 CalibratedReadingCollector (applies calibration)
   ↓ SensorReadingKg
-ReadingBuffer (circular 1000-reading buffer)
-  ↓ HTTP request
-LocalApiServer (127.0.0.1:9090)
-  ↓ JSON over HTTP
+  ├─→ HTTP API (127.0.0.1:9090)
+  └─→ WebSocket Server (127.0.0.1:9091)
+  ↓ JSON over HTTP/WebSocket
 Web App (React frontend)
 ```
 
@@ -64,40 +73,41 @@ Web App (React frontend)
 - **Stateless readings**: Each `SensorReadingKg` is self-contained, no session state
 - **Early calibration**: All sensor values immediately converted to real-world units (kg)
 - **API drains buffer**: HTTP `/readings` endpoint empties buffer, preventing re-delivery
+- **WebSocket streaming**: Real-time push to connected clients without polling overhead
 - **Hardware abstraction**: `Board` interface allows swapping implementations (FakeBoard ↔ WiiBoard) without touching collection or API code
 
 ## API Endpoints
 
-### `GET /status`
+### HTTP API (port 9090)
+
+#### `GET /status`
 Returns connection and collection state:
 ```json
 {
   "connected": true,
   "collecting": true,
   "readingCount": 500,
-  "bufferSize": 50,
-  "board": "Wii Balance Board"
+  "board": "Wii Balance Board",
+  "wsConnections": 2
 }
 ```
 
-### `GET /readings`
-Returns all buffered readings (drains buffer):
+#### `GET /readings`
+Returns the latest reading:
 ```json
 {
-  "readings": [
-    {
-      "timestampMillis": 1697123456789,
-      "topLeftKg": 25.87,
-      "topRightKg": 26.98,
-      "bottomLeftKg": 27.45,
-      "bottomRightKg": 26.74,
-      "totalWeightKg": 107.04
-    }
-  ]
+  "reading": {
+    "timestampMillis": 1697123456789,
+    "topLeftKg": 25.87,
+    "topRightKg": 26.98,
+    "bottomLeftKg": 27.45,
+    "bottomRightKg": 26.74,
+    "totalWeightKg": 107.04
+  }
 }
 ```
 
-### `GET /boards`
+#### `GET /boards`
 Lists available boards:
 ```json
 {
@@ -111,18 +121,56 @@ Lists available boards:
 }
 ```
 
-### `POST /boards/{id}/connect`
+#### `POST /boards/{id}/connect`
 Connect to a board.
 
-### `DELETE /boards/{id}/disconnect`
+#### `DELETE /boards/{id}/disconnect`
 Disconnect from a board.
+
+### WebSocket API (port 9091)
+
+#### `ws://127.0.0.1:9091/readings`
+Real-time stream of sensor readings. Each connected client receives JSON messages as readings arrive:
+
+```json
+{
+  "timestampMillis": 1697123456789,
+  "topLeftKg": 25.87,
+  "topRightKg": 26.98,
+  "bottomLeftKg": 27.45,
+  "bottomRightKg": 26.74,
+  "totalWeightKg": 107.04
+}
+```
+
+**Features:**
+- Broadcasts at ~100 Hz (matching sensor frequency)
+- Change detection: only broadcasts when timestamp changes
+- Thread-safe connection management
+- Automatic client cleanup on disconnect
+- No backpressure: slow clients don't block collection
 
 ## Testing
 
-Run all tests:
+### Run all tests:
 ```bash
 ./gradlew test
 ```
+
+### Manual testing
+1. **Start the server:**
+   ```bash
+   java -jar build/libs/forceboard-metrics-helper-0.1.0-SNAPSHOT-fat.jar
+   ```
+
+2. **HTTP polling (Terminal 1):**
+   ```bash
+   watch -n 0.5 'curl -s http://127.0.0.1:9090/readings | python3 -m json.tool'
+   ```
+
+3. **WebSocket client (Terminal 2):**
+   - Open `test-websocket.html` in a browser
+   - Or use: `websocat ws://127.0.0.1:9091/readings`
 
 Test coverage includes:
 - **FakeBoardTest** - simulation patterns, weight transitions
@@ -143,6 +191,8 @@ Test coverage includes:
 ├── MVP.md                      # MVP feature summary
 ├── build.gradle.kts            # Gradle build configuration
 ├── run-demo.sh                 # Quick-start script
+├── test-websocket.html         # Browser-based WebSocket client
+├── test-api.sh                 # HTTP API test script
 ├── docs/
 │   ├── architecture.md         # Overall design and responsibilities
 │   ├── board-integration.md    # Adding new board types
@@ -172,29 +222,42 @@ Test coverage includes:
 
 1. Implement `Board` interface in `src/main/java/.../boards/<boardname>/`
 2. Update `SimplifiedAppManager` to instantiate your board
-3. All existing code (collection, API, tests) works unchanged
+3. All existing code (collection, API, WebSocket, tests) works unchanged
 
 See [board-integration.md](docs/board-integration.md) for detailed guidance.
 
 ### Performance Characteristics
 
 - **Target frequency**: 100 Hz (10 ms intervals)
-- **Buffer size**: 1000 readings (~10 seconds at 100 Hz)
-- **Latency**: <2 ms from sensor receipt to HTTP response
+- **WebSocket broadcast**: ~100 Hz, change-triggered (no duplicates)
+- **HTTP polling**: Client-controlled frequency (no backlog)
 - **Memory footprint**: ~56 KB for buffer + minimal GC in hot path
-- **Thread model**: Non-blocking collection, independent API serving
+- **Thread model**: Non-blocking collection, independent API serving, background broadcast
+- **Connections**: Support multiple simultaneous WebSocket clients (tested with 10+)
+
+## HTTP vs WebSocket: When to Use What
+
+| Use Case | Protocol | Notes |
+|----------|----------|-------|
+| **Periodic status checks** | HTTP `/status` | Lightweight, no connection state |
+| **Polling sensor data** | HTTP `/readings` | Simple, works with curl/fetch |
+| **Real-time visualization** | WebSocket | Efficient, low latency, automatic updates |
+| **High-frequency monitoring** | WebSocket | 100 Hz stream, no polling overhead |
+| **Legacy/simple clients** | HTTP | No WebSocket library required |
+| **Web dashboard** | WebSocket | Native browser support, real-time gauges |
 
 ## Next Steps
 
 ### Short Term
 - Real Wii Balance Board Bluetooth integration
-- WebSocket streaming for real-time updates
 - Multi-board support with per-board API endpoints
+- WebSocket authentication/authorization
 
 ### Medium Term
 - Calibration file persistence
 - Configuration UI/settings
 - Cross-platform packaging with `jpackage`
+- Performance monitoring/profiling endpoints
 
 ### Long Term
 - Additional board types (pressure mats, force plates, etc.)

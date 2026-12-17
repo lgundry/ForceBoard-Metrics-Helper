@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ForceBoard WebSocket Client</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        .card {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        h1 {
+            grid-column: 1 / -1;
+            color: #333;
+            margin-bottom: 10px;
+        }
+        h2 {
+            color: #555;
+            margin-top: 0;
+            border-bottom: 2px solid #0066cc;
+            padding-bottom: 10px;
+        }
+        .connection-status {
+            padding: 12px;
+            border-radius: 4px;
+            margin-bottom: 15px;
+            font-weight: bold;
+        }
+        .connected {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .disconnected {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .connecting {
+            background: #fff3cd;
+            color: #856404;
+            border: 1px solid #ffeaa7;
+        }
+        button {
+            background: #0066cc;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            margin-right: 10px;
+        }
+        button:hover {
+            background: #0052a3;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .controls {
+            margin-bottom: 20px;
+        }
+        .log {
+            background: #f9f9f9;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 12px;
+            height: 300px;
+            overflow-y: auto;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            line-height: 1.4;
+            margin-bottom: 15px;
+        }
+        .log-entry {
+            margin: 2px 0;
+            padding: 2px 0;
+            border-bottom: 1px solid #eee;
+        }
+        .log-entry.error {
+            color: #d32f2f;
+        }
+        .log-entry.info {
+            color: #1976d2;
+        }
+        .log-entry.data {
+            color: #388e3c;
+        }
+        .gauge-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        .gauge {
+            padding: 15px;
+            background: #f9f9f9;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        .gauge-label {
+            font-weight: bold;
+            font-size: 12px;
+            color: #666;
+            margin-bottom: 8px;
+        }
+        .gauge-value {
+            font-size: 24px;
+            color: #333;
+            font-weight: bold;
+            text-align: center;
+        }
+        .gauge-bar {
+            width: 100%;
+            height: 20px;
+            background: #e0e0e0;
+            border-radius: 10px;
+            margin-top: 8px;
+            overflow: hidden;
+        }
+        .gauge-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #4caf50, #ff9800);
+            border-radius: 10px;
+            transition: width 0.1s linear;
+        }
+        .stats {
+            background: #f9f9f9;
+            padding: 12px;
+            border-radius: 4px;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+        .stats-row {
+            display: flex;
+            justify-content: space-between;
+            margin: 4px 0;
+            padding: 4px 0;
+            border-bottom: 1px solid #eee;
+        }
+        .stats-row:last-child {
+            border-bottom: none;
+        }
+        .stats-label {
+            font-weight: 600;
+            color: #666;
+        }
+        .stats-value {
+            color: #333;
+            font-family: 'Courier New', monospace;
+        }
+        input {
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <h1>ForceBoard Metrics - WebSocket Client</h1>
+    
+    <div class="container">
+        <!-- Connection Panel -->
+        <div class="card">
+            <h2>Connection</h2>
+            <div id="status" class="connection-status connecting">
+                Disconnected
+            </div>
+            <div class="controls">
+                <div style="margin-bottom: 10px;">
+                    <label for="url">WebSocket URL:</label><br>
+                    <input id="url" type="text" value="ws://127.0.0.1:9091/readings" style="width: 100%; margin-top: 5px;">
+                </div>
+                <button id="connect">Connect</button>
+                <button id="disconnect" disabled>Disconnect</button>
+                <button id="clear">Clear Log</button>
+            </div>
+            <div class="stats">
+                <div class="stats-row">
+                    <span class="stats-label">Messages Received:</span>
+                    <span class="stats-value" id="messageCount">0</span>
+                </div>
+                <div class="stats-row">
+                    <span class="stats-label">Messages/Sec:</span>
+                    <span class="stats-value" id="messagesPerSec">0</span>
+                </div>
+                <div class="stats-row">
+                    <span class="stats-label">Connection Time:</span>
+                    <span class="stats-value" id="connectionTime">-</span>
+                </div>
+                <div class="stats-row">
+                    <span class="stats-label">Last Update:</span>
+                    <span class="stats-value" id="lastUpdate">Never</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Live Data Panel -->
+        <div class="card">
+            <h2>Live Sensor Data</h2>
+            <div class="gauge-grid">
+                <div class="gauge">
+                    <div class="gauge-label">Top Left (kg)</div>
+                    <div class="gauge-value" id="tlValue">-</div>
+                    <div class="gauge-bar">
+                        <div class="gauge-fill" id="tlBar" style="width: 0%"></div>
+                    </div>
+                </div>
+                <div class="gauge">
+                    <div class="gauge-label">Top Right (kg)</div>
+                    <div class="gauge-value" id="trValue">-</div>
+                    <div class="gauge-bar">
+                        <div class="gauge-fill" id="trBar" style="width: 0%"></div>
+                    </div>
+                </div>
+                <div class="gauge">
+                    <div class="gauge-label">Bottom Left (kg)</div>
+                    <div class="gauge-value" id="blValue">-</div>
+                    <div class="gauge-bar">
+                        <div class="gauge-fill" id="blBar" style="width: 0%"></div>
+                    </div>
+                </div>
+                <div class="gauge">
+                    <div class="gauge-label">Bottom Right (kg)</div>
+                    <div class="gauge-value" id="brValue">-</div>
+                    <div class="gauge-bar">
+                        <div class="gauge-fill" id="brBar" style="width: 0%"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="stats">
+                <div class="stats-row">
+                    <span class="stats-label">Total Weight:</span>
+                    <span class="stats-value" id="totalWeight">-</span>
+                </div>
+                <div class="stats-row">
+                    <span class="stats-label">Timestamp:</span>
+                    <span class="stats-value" id="timestamp">-</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Log Panel -->
+        <div class="card" style="grid-column: 1 / -1;">
+            <h2>Message Log</h2>
+            <div class="log" id="log"></div>
+            <button id="autoScroll" style="margin-top: 10px;">Auto Scroll: ON</button>
+        </div>
+    </div>
+
+    <script>
+        const urlInput = document.getElementById('url');
+        const connectBtn = document.getElementById('connect');
+        const disconnectBtn = document.getElementById('disconnect');
+        const clearBtn = document.getElementById('clear');
+        const statusDiv = document.getElementById('status');
+        const logDiv = document.getElementById('log');
+        const autoScrollBtn = document.getElementById('autoScroll');
+
+        let ws = null;
+        let messageCount = 0;
+        let connectTime = null;
+        let lastUpdateTime = null;
+        let autoScroll = true;
+        let startTime = null;
+        let lastSecondCount = 0;
+
+        function log(message, type = 'info') {
+            const entry = document.createElement('div');
+            entry.className = `log-entry ${type}`;
+            const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+            entry.textContent = `[${time}] ${message}`;
+            logDiv.appendChild(entry);
+
+            if (autoScroll) {
+                logDiv.scrollTop = logDiv.scrollHeight;
+            }
+        }
+
+        function updateStatus(connected) {
+            const statusText = connected ? 'Connected' : 'Disconnected';
+            const className = connected ? 'connected' : 'disconnected';
+            statusDiv.textContent = `Status: ${statusText}`;
+            statusDiv.className = `connection-status ${className}`;
+            connectBtn.disabled = connected;
+            disconnectBtn.disabled = !connected;
+        }
+
+        function connect() {
+            const url = urlInput.value.trim();
+            if (!url) {
+                log('URL is required', 'error');
+                return;
+            }
+
+            if (ws !== null && ws.readyState === WebSocket.OPEN) {
+                log('Already connected', 'error');
+                return;
+            }
+
+            try {
+                statusDiv.textContent = 'Status: Connecting...';
+                statusDiv.className = 'connection-status connecting';
+                ws = new WebSocket(url);
+
+                ws.onopen = () => {
+                    log(`Connected to ${url}`, 'info');
+                    updateStatus(true);
+                    connectTime = new Date();
+                    messageCount = 0;
+                    startTime = Date.now();
+                    document.getElementById('messageCount').textContent = '0';
+                    document.getElementById('messagesPerSec').textContent = '0';
+                };
+
+                ws.onmessage = (event) => {
+                    messageCount++;
+                    lastUpdateTime = new Date();
+                    document.getElementById('messageCount').textContent = messageCount;
+                    document.getElementById('lastUpdate').textContent = lastUpdateTime.toLocaleTimeString();
+
+                    // Update messages per second
+                    const now = Date.now();
+                    if (now - startTime >= 1000) {
+                        const mps = Math.round(messageCount / ((now - startTime) / 1000));
+                        document.getElementById('messagesPerSec').textContent = mps;
+                    }
+
+                    try {
+                        const data = JSON.parse(event.data);
+                        
+                        // Update gauges
+                        const maxWeight = 60; // 60 kg per corner is typical
+                        updateGauge('tlValue', 'tlBar', data.topLeftKg, maxWeight);
+                        updateGauge('trValue', 'trBar', data.topRightKg, maxWeight);
+                        updateGauge('blValue', 'blBar', data.bottomLeftKg, maxWeight);
+                        updateGauge('brValue', 'brBar', data.bottomRightKg, maxWeight);
+
+                        document.getElementById('totalWeight').textContent = 
+                            data.totalWeightKg.toFixed(1) + ' kg';
+                        document.getElementById('timestamp').textContent = 
+                            new Date(data.timestampMillis).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 });
+
+                        if (messageCount % 100 === 1) {
+                            log(`Received ${messageCount} messages`, 'data');
+                        }
+                    } catch (e) {
+                        log(`Error parsing message: ${e.message}`, 'error');
+                    }
+                };
+
+                ws.onerror = (error) => {
+                    log(`WebSocket error: ${error.message}`, 'error');
+                    updateStatus(false);
+                };
+
+                ws.onclose = () => {
+                    log('Disconnected from server', 'info');
+                    updateStatus(false);
+                    if (connectTime) {
+                        const duration = Math.round((new Date() - connectTime) / 1000);
+                        document.getElementById('connectionTime').textContent = `${duration}s`;
+                    }
+                };
+            } catch (e) {
+                log(`Connection error: ${e.message}`, 'error');
+                updateStatus(false);
+            }
+        }
+
+        function disconnect() {
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+        }
+
+        function updateGauge(valueId, barId, value, max) {
+            const percentage = Math.min(100, (value / max) * 100);
+            document.getElementById(valueId).textContent = value.toFixed(1);
+            document.getElementById(barId).style.width = percentage + '%';
+        }
+
+        // Event listeners
+        connectBtn.addEventListener('click', connect);
+        disconnectBtn.addEventListener('click', disconnect);
+        clearBtn.addEventListener('click', () => {
+            logDiv.innerHTML = '';
+            messageCount = 0;
+            document.getElementById('messageCount').textContent = '0';
+        });
+        autoScrollBtn.addEventListener('click', () => {
+            autoScroll = !autoScroll;
+            autoScrollBtn.textContent = `Auto Scroll: ${autoScroll ? 'ON' : 'OFF'}`;
+            if (autoScroll) {
+                logDiv.scrollTop = logDiv.scrollHeight;
+            }
+        });
+
+        // Allow Enter key to connect
+        urlInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                connect();
+            }
+        });
+
+        // Initial status
+        updateStatus(false);
+        log('Ready to connect', 'info');
+        document.getElementById('connectionTime').textContent = '0s';
+    </script>
+</body>
+</html>
