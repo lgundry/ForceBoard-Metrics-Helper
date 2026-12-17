@@ -4,28 +4,26 @@ import com.forceboardmetrics.helper.boards.api.Board;
 import com.forceboardmetrics.helper.boards.api.BoardReading;
 import com.forceboardmetrics.helper.boards.calibration.BoardCalibration;
 import com.forceboardmetrics.helper.boards.api.SensorReadingKg;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Collects raw board readings, converts them to kg using calibration, and buffers them.
- * This is the simplified MVP pipeline: Board → Raw Reading → Calibration → kg Reading
+ * Collects raw board readings, converts them to kg using calibration.
+ * Maintains only the latest reading; designed for live display (60+ Hz polling).
+ * No buffering of history - web app controls its own polling rate.
  */
 public final class CalibratedReadingCollector {
 
     private final Board board;
     private final BoardCalibration calibration;
-    private final List<SensorReadingKg> buffer;
-    private final int bufferCapacity;
+    private final AtomicReference<SensorReadingKg> latestReading = new AtomicReference<>();
     private final AtomicLong readingCount = new AtomicLong(0);
     private volatile long lastReceptionTimeMillis;
 
-    public CalibratedReadingCollector(Board board, BoardCalibration calibration, int bufferCapacity) {
+    public CalibratedReadingCollector(Board board, BoardCalibration calibration) {
         this.board = board;
         this.calibration = calibration;
-        this.bufferCapacity = bufferCapacity;
-        this.buffer = new ArrayList<>(bufferCapacity);
         this.lastReceptionTimeMillis = System.currentTimeMillis();
 
         board.setReadingListener(this::onReading);
@@ -44,26 +42,16 @@ public final class CalibratedReadingCollector {
                 bottomLeftKg,
                 bottomRightKg);
 
-        synchronized (buffer) {
-            if (buffer.size() >= bufferCapacity) {
-                buffer.remove(0);
-            }
-            buffer.add(calibrated);
-        }
-
+        latestReading.set(calibrated);
         readingCount.incrementAndGet();
         lastReceptionTimeMillis = System.currentTimeMillis();
     }
 
     /**
-     * Returns all buffered readings and clears the buffer.
+     * Returns the latest reading, or empty if no reading has been received yet.
      */
-    public List<SensorReadingKg> drain() {
-        synchronized (buffer) {
-            List<SensorReadingKg> copy = new ArrayList<>(buffer);
-            buffer.clear();
-            return copy;
-        }
+    public Optional<SensorReadingKg> getLatestReading() {
+        return Optional.ofNullable(latestReading.get());
     }
 
     /**
@@ -81,31 +69,11 @@ public final class CalibratedReadingCollector {
     }
 
     /**
-     * Returns the number of readings currently buffered.
-     */
-    public int getBufferedCount() {
-        synchronized (buffer) {
-            return buffer.size();
-        }
-    }
-
-    /**
-     * Returns true if no readings are currently buffered.
-     */
-    public boolean isBufferEmpty() {
-        synchronized (buffer) {
-            return buffer.isEmpty();
-        }
-    }
-
-    /**
-     * Stops collection and clears the buffer.
+     * Stops collection.
      */
     public void stop() {
         board.setReadingListener(null);
-        synchronized (buffer) {
-            buffer.clear();
-        }
+        latestReading.set(null);
     }
 
     /**

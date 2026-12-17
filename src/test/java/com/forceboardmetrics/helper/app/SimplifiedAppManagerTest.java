@@ -22,14 +22,13 @@ class SimplifiedAppManagerTest {
         assertTrue(status.contains("\"connected\":"));
         assertTrue(status.contains("\"collecting\":"));
         assertTrue(status.contains("\"readingCount\":"));
-        assertTrue(status.contains("\"bufferSize\":"));
         assertTrue(status.contains("\"board\":"));
 
         app.stopCollecting();
     }
 
     @Test
-    void testReadingsJsonFormat() throws IOException, InterruptedException {
+    void testReadingJsonFormat() throws IOException, InterruptedException {
         FakeBoard board = new FakeBoard();
         BoardCalibration calibration = BoardCalibration.wiiBalanceBoard();
         SimplifiedAppManager app = new SimplifiedAppManager(board, calibration, 9099);
@@ -42,7 +41,8 @@ class SimplifiedAppManagerTest {
 
         String readings = app.getReadingsJson();
 
-        assertTrue(readings.contains("\"readings\":["));
+        // Should have a single reading object (not an array)
+        assertTrue(readings.contains("\"reading\":{"));
         assertTrue(readings.contains("\"timestampMillis\":"));
         assertTrue(readings.contains("\"topLeftKg\":"));
         assertTrue(readings.contains("\"topRightKg\":"));
@@ -50,8 +50,24 @@ class SimplifiedAppManagerTest {
         assertTrue(readings.contains("\"bottomRightKg\":"));
         assertTrue(readings.contains("\"totalWeightKg\":"));
 
-        // Verify it's valid JSON structure (at least has proper brackets)
-        assertTrue(readings.endsWith("]}"));
+        // Should be valid JSON structure
+        assertTrue(readings.endsWith("}"));
+
+        app.stopCollecting();
+    }
+
+    @Test
+    void testNullReadingWhenNoneReceived() throws IOException {
+        FakeBoard board = new FakeBoard();
+        BoardCalibration calibration = BoardCalibration.wiiBalanceBoard();
+        SimplifiedAppManager app = new SimplifiedAppManager(board, calibration, 9099);
+
+        app.startCollecting();
+        
+        // Don't emit any readings, should return null
+        String readings = app.getReadingsJson();
+        
+        assertTrue(readings.contains("\"reading\":null"));
 
         app.stopCollecting();
     }
@@ -94,15 +110,14 @@ class SimplifiedAppManagerTest {
 
         board.stopRealisticSimulation();
 
-        // Get the readings
+        // Get the latest reading
         String readings = app.getReadingsJson();
 
-        // Should have collected multiple readings
-        assertTrue(readings.contains("\"readings\":[{"));
+        // Should have a reading object
+        assertTrue(readings.contains("\"reading\":{"));
         
-        // Extract reading count from JSON response (count commas + 1 or just check for content)
-        int readingCount = readings.split("\"timestampMillis\"").length - 1;
-        assertTrue(readingCount > 0, "Should have collected readings during simulation");
+        // Should have collected multiple readings
+        assertTrue(app.getCollector().getReadingCount() > 0);
 
         app.stopCollecting();
     }

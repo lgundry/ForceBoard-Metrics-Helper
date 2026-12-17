@@ -7,12 +7,14 @@ import com.forceboardmetrics.helper.collection.CalibratedReadingCollector;
 import com.forceboardmetrics.helper.localapi.LocalApiHandler;
 import com.forceboardmetrics.helper.localapi.LocalApiServer;
 import java.io.IOException;
-import java.util.List;
 
 /**
  * Simplified application manager for the MVP.
  * Data flow: Board → Calibration → API Server → Web App
- * No validation/processing overhead; just stream kg values.
+ * No validation/processing overhead; just stream latest kg reading.
+ * 
+ * API returns only the latest reading (not buffered history).
+ * This prevents backlog and lets the web app control polling rate for 60+ Hz updates.
  */
 public final class SimplifiedAppManager implements LocalApiHandler {
 
@@ -25,7 +27,7 @@ public final class SimplifiedAppManager implements LocalApiHandler {
     public SimplifiedAppManager(Board board, BoardCalibration calibration, int apiPort) {
         this.board = board;
         this.calibration = calibration;
-        this.collector = new CalibratedReadingCollector(board, calibration, 1000);
+        this.collector = new CalibratedReadingCollector(board, calibration);
         this.apiServer = new LocalApiServer(apiPort);
         this.apiServer.setHandler(this);
         this.collecting = false;
@@ -101,35 +103,30 @@ public final class SimplifiedAppManager implements LocalApiHandler {
     @Override
     public String getStatusJson() {
         return String.format(
-                "{\"connected\":%b,\"collecting\":%b,\"readingCount\":%d,\"bufferSize\":%d,\"board\":\"%s\"}",
+                "{\"connected\":%b,\"collecting\":%b,\"readingCount\":%d,\"board\":\"%s\"}",
                 board.state().name().equals("CONNECTED"),
                 collecting,
                 collector.getReadingCount(),
-                collector.getBufferedCount(),
                 calibration.getBoardName());
     }
 
     @Override
     public String getReadingsJson() {
-        List<SensorReadingKg> readings = collector.drain();
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\"readings\":[");
-
-        for (int i = 0; i < readings.size(); i++) {
-            if (i > 0) sb.append(",");
-            SensorReadingKg reading = readings.get(i);
-            sb.append(String.format(
-                    "{\"timestampMillis\":%d,\"topLeftKg\":%.2f,\"topRightKg\":%.2f,\"bottomLeftKg\":%.2f,\"bottomRightKg\":%.2f,\"totalWeightKg\":%.2f}",
-                    reading.timestampMillis(),
-                    reading.topLeftKg(),
-                    reading.topRightKg(),
-                    reading.bottomLeftKg(),
-                    reading.bottomRightKg(),
-                    reading.totalWeightKg()));
+        // Return only the latest reading (not buffered history)
+        var reading = collector.getLatestReading();
+        
+        if (reading.isEmpty()) {
+            return "{\"reading\":null}";
         }
-
-        sb.append("]}");
-        return sb.toString();
+        
+        SensorReadingKg r = reading.get();
+        return String.format(
+                "{\"reading\":{\"timestampMillis\":%d,\"topLeftKg\":%.2f,\"topRightKg\":%.2f,\"bottomLeftKg\":%.2f,\"bottomRightKg\":%.2f,\"totalWeightKg\":%.2f}}",
+                r.timestampMillis(),
+                r.topLeftKg(),
+                r.topRightKg(),
+                r.bottomLeftKg(),
+                r.bottomRightKg(),
+                r.totalWeightKg());
     }
 }

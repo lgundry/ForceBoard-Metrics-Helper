@@ -36,15 +36,16 @@ public class ManualTest {
         // Print some stats
         System.out.println("\nCollection stats:");
         System.out.println("  Total readings collected: " + app.getCollector().getReadingCount());
-        System.out.println("  Readings in buffer: " + app.getCollector().getBufferedCount());
 
-        // Print some actual readings
-        System.out.println("\nSample readings (in kg):");
-        var readings = app.getCollector().drain();
-        for (int i = 0; i < Math.min(5, readings.size()); i++) {
-            var r = readings.get(i);
+        // Print the latest reading
+        System.out.println("\nLatest reading (in kg):");
+        var latestReading = app.getCollector().getLatestReading();
+        if (latestReading.isPresent()) {
+            var r = latestReading.get();
             System.out.printf("  TL: %.2f kg, TR: %.2f kg, BL: %.2f kg, BR: %.2f kg, Total: %.2f kg%n",
                     r.topLeftKg(), r.topRightKg(), r.bottomLeftKg(), r.bottomRightKg(), r.totalWeightKg());
+        } else {
+            System.out.println("  (no readings received)");
         }
 
         // Cleanup
