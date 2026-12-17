@@ -22,7 +22,8 @@ src/hardwareTest/
 
 ## Approach
 
-- Planned framework: JUnit 5 with Gradle. Dependency checks are pending before it is added.
+- Framework: JUnit 5 with Gradle (requires a JDK; run `./gradlew test`).
+- Board implementations extend `BoardContractTest`; see `FakeBoardTest`.
 - The normal test task must be hardware-independent and deterministic.
 - Physical-device tests are explicitly opt-in.
 - Initial priorities: protocol fixtures, a reusable board-contract test, collector/buffer behavior, and API authorization and streaming tests.
