@@ -42,6 +42,44 @@ class AppManagerIntegrationTest {
     }
 
     @Test
+    void processedReadingsAreValidated() throws Exception {
+        app.startCollecting();
+        board.startRealisticSimulation();
+        Thread.sleep(100);
+
+        // Emit some manual readings while simulation runs
+        assertTrue(board.emit(400, 500, 300, 450));
+
+        Thread.sleep(50);
+        HttpResponse<String> response = fetchReadings();
+        assertEquals(200, response.statusCode());
+
+        String body = response.body();
+        assertTrue(body.contains("readings"), "Response should contain readings array");
+        assertTrue(body.contains("valid"), "Should have validation status");
+        assertTrue(body.contains("validationMessage"), "Should have validation message");
+        assertTrue(body.contains("\"valid\":true"), "FakeBoard readings should be valid");
+    }
+
+    @Test
+    void statusReflectsProcessingStats() throws Exception {
+        HttpResponse<String> beforeStatus = fetchStatus();
+        assertTrue(beforeStatus.body().contains("\"processedCount\":0"));
+
+        app.startCollecting();
+        board.startRealisticSimulation();
+        Thread.sleep(100);
+
+        HttpResponse<String> afterStatus = fetchStatus();
+        String body = afterStatus.body();
+        assertTrue(body.contains("\"processedCount\":"), "Should track processed count");
+        assertTrue(body.contains("\"validCount\":"), "Should track valid count");
+        assertTrue(body.contains("\"invalidCount\":"), "Should track invalid count");
+
+        app.stopCollecting();
+    }
+
+    @Test
     void collectingReadsingsPopulatesBuffer() throws Exception {
         app.startCollecting();
         board.startRealisticSimulation();

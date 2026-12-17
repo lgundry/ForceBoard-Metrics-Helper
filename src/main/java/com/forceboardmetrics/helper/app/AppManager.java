@@ -2,29 +2,43 @@ package com.forceboardmetrics.helper.app;
 
 import com.forceboardmetrics.helper.boards.api.Board;
 import com.forceboardmetrics.helper.collection.ReadingCollector;
-import com.forceboardmetrics.helper.collection.TimestampedReading;
+import com.forceboardmetrics.helper.processing.DataProcessor;
+import com.forceboardmetrics.helper.processing.ProcessedReading;
 import com.forceboardmetrics.helper.localapi.LocalApiHandler;
 import com.forceboardmetrics.helper.localapi.LocalApiServer;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Application manager that coordinates the board, collector, and local API server.
+ * Application manager that coordinates the board, collector, processor, and local API server.
  * Provides a simple unified interface for setup, running, and shutdown.
+ * 
+ * Data flow: Board → Collector → Processor (validation) → API Server → Web App
  */
 public final class AppManager implements LocalApiHandler {
 
     private final Board board;
     private final ReadingCollector collector;
+    private final DataProcessor processor;
     private final LocalApiServer apiServer;
+    private final List<ProcessedReading> lastProcessedBatch = new ArrayList<>();
     private volatile boolean collecting;
 
     public AppManager(Board board, int apiPort) {
         this.board = board;
         this.collector = new ReadingCollector(board, 1000);
+        this.processor = new DataProcessor(collector);
         this.apiServer = new LocalApiServer(apiPort);
         this.apiServer.setHandler(this);
         this.collecting = false;
+
+        // Processor broadcasts readings to any connected clients
+        processor.setListener(pr -> {
+            synchronized (lastProcessedBatch) {
+                lastProcessedBatch.add(pr);
+            }
+        });
     }
 
     public AppManager(Board board) {
@@ -39,7 +53,7 @@ public final class AppManager implements LocalApiHandler {
     }
 
     /**
-     * Stops the API server and collector.
+     * Stops the API server and processor.
      */
     public void stop() {
         stopCollecting();
@@ -94,33 +108,46 @@ public final class AppManager implements LocalApiHandler {
         return collector;
     }
 
+    /**
+     * Returns the data processor.
+     */
+    public DataProcessor getProcessor() {
+        return processor;
+    }
+
     @Override
     public String getStatusJson() {
         return String.format(
-                "{\"connected\":%b,\"collecting\":%b,\"readingCount\":%d,\"bufferSize\":%d}",
+                "{\"connected\":%b,\"collecting\":%b,\"readingCount\":%d,\"processedCount\":%d,\"validCount\":%d,\"invalidCount\":%d,\"bufferSize\":%d}",
                 board.state().name().equals("CONNECTED"),
                 collecting,
                 collector.getReadingCount(),
+                processor.getProcessedCount(),
+                processor.getValidCount(),
+                processor.getInvalidCount(),
                 collector.getBufferedCount());
     }
 
     @Override
     public String getReadingsJson() {
-        List<TimestampedReading> readings = collector.drain();
+        // Process raw readings through the validation pipeline
+        List<ProcessedReading> readings = processor.drain();
+
         StringBuilder sb = new StringBuilder();
         sb.append("{\"readings\":[");
 
         for (int i = 0; i < readings.size(); i++) {
             if (i > 0) sb.append(",");
-            TimestampedReading tr = readings.get(i);
+            ProcessedReading pr = readings.get(i);
             sb.append(String.format(
-                    "{\"timestampMillis\":%d,\"sequence\":%d,\"topLeft\":%d,\"topRight\":%d,\"bottomLeft\":%d,\"bottomRight\":%d}",
-                    tr.timestampMillis(),
-                    tr.reading().sequence(),
-                    tr.reading().topLeft(),
-                    tr.reading().topRight(),
-                    tr.reading().bottomLeft(),
-                    tr.reading().bottomRight()));
+                    "{\"timestampMillis\":%d,\"topLeft\":%d,\"topRight\":%d,\"bottomLeft\":%d,\"bottomRight\":%d,\"valid\":%b,\"validationMessage\":\"%s\"}",
+                    pr.timestampMillis(),
+                    pr.topLeft(),
+                    pr.topRight(),
+                    pr.bottomLeft(),
+                    pr.bottomRight(),
+                    pr.valid(),
+                    pr.getValidationMessage().replace("\"", "\\\"")));
         }
 
         sb.append("]}");

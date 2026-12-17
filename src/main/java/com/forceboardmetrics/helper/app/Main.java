@@ -4,7 +4,9 @@ import com.forceboardmetrics.helper.boards.fake.FakeBoard;
 
 /**
  * Main entry point for development and testing. Starts the app with a FakeBoard
- * running a realistic simulation.
+ * running a realistic simulation, with data flowing through validation processing.
+ * 
+ * Data flow: FakeBoard → ReadingCollector → DataProcessor (validation) → HTTP API → Web App
  */
 public class Main {
 
@@ -23,8 +25,8 @@ public class Main {
         try {
             app.start();
             System.out.println("API server started on http://127.0.0.1:9090");
-            System.out.println("  GET /status   - board and collection status");
-            System.out.println("  GET /readings - buffered readings (drains buffer)");
+            System.out.println("  GET /status   - board and collection status (now includes processing stats)");
+            System.out.println("  GET /readings - buffered readings with validation status");
             System.out.println();
 
             app.startCollecting();
@@ -36,7 +38,8 @@ public class Main {
                 System.out.println("FakeBoard simulation running (centered → left → right → repeat)");
             }
 
-            System.out.println("\nServer running. Press Ctrl+C to stop.\n");
+            System.out.println("\nData flow: FakeBoard → Collector → Processor (validation) → HTTP API");
+            System.out.println("Server running. Press Ctrl+C to stop.\n");
             Thread.currentThread().join();
         } catch (Exception e) {
             System.err.println("Error: " + e.getMessage());
