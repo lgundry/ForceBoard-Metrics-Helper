@@ -6,15 +6,18 @@ import com.forceboardmetrics.helper.boards.calibration.BoardCalibration;
 import com.forceboardmetrics.helper.collection.CalibratedReadingCollector;
 import com.forceboardmetrics.helper.localapi.LocalApiHandler;
 import com.forceboardmetrics.helper.localapi.LocalApiServer;
+import com.forceboardmetrics.helper.localapi.WebSocketServer;
 import java.io.IOException;
 
 /**
  * Simplified application manager for the MVP.
- * Data flow: Board → Calibration → API Server → Web App
+ * Data flow: Board → Calibration → HTTP API + WebSocket Server → Web App
  * No validation/processing overhead; just stream latest kg reading.
  * 
  * API returns only the latest reading (not buffered history).
  * This prevents backlog and lets the web app control polling rate for 60+ Hz updates.
+ * 
+ * WebSocket provides real-time streaming for connected clients.
  */
 public final class SimplifiedAppManager implements LocalApiHandler {
 
@@ -22,34 +25,48 @@ public final class SimplifiedAppManager implements LocalApiHandler {
     private final BoardCalibration calibration;
     private final CalibratedReadingCollector collector;
     private final LocalApiServer apiServer;
+    private final WebSocketServer wsServer;
     private volatile boolean collecting;
+    private volatile SensorReadingKg lastBroadcastReading;
 
-    public SimplifiedAppManager(Board board, BoardCalibration calibration, int apiPort) {
+    public SimplifiedAppManager(Board board, BoardCalibration calibration, int apiPort, int wsPort) {
         this.board = board;
         this.calibration = calibration;
         this.collector = new CalibratedReadingCollector(board, calibration);
         this.apiServer = new LocalApiServer(apiPort);
+        this.wsServer = new WebSocketServer(wsPort);
         this.apiServer.setHandler(this);
         this.collecting = false;
+        this.lastBroadcastReading = null;
+        
+        // Bridge: forward latest readings to WebSocket clients
+        // Use a background thread to broadcast readings that have changed
+        startBroadcastThread();
+    }
+
+    public SimplifiedAppManager(Board board, BoardCalibration calibration, int apiPort) {
+        this(board, calibration, apiPort, 9091);
     }
 
     public SimplifiedAppManager(Board board, BoardCalibration calibration) {
-        this(board, calibration, 9090);
+        this(board, calibration, 9090, 9091);
     }
 
     /**
-     * Initializes and starts the API server.
+     * Initializes and starts both API and WebSocket servers.
      */
     public void start() throws IOException {
         apiServer.start();
+        wsServer.start();
     }
 
     /**
-     * Stops the API server and collection.
+     * Stops both servers and collection.
      */
     public void stop() {
         stopCollecting();
         apiServer.stop();
+        wsServer.stop();
     }
 
     /**
@@ -100,14 +117,22 @@ public final class SimplifiedAppManager implements LocalApiHandler {
         return collector;
     }
 
+    /**
+     * Returns the WebSocket server instance.
+     */
+    public WebSocketServer getWebSocketServer() {
+        return wsServer;
+    }
+
     @Override
     public String getStatusJson() {
         return String.format(
-                "{\"connected\":%b,\"collecting\":%b,\"readingCount\":%d,\"board\":\"%s\"}",
+                "{\"connected\":%b,\"collecting\":%b,\"readingCount\":%d,\"board\":\"%s\",\"wsConnections\":%d}",
                 board.state().name().equals("CONNECTED"),
                 collecting,
                 collector.getReadingCount(),
-                calibration.getBoardName());
+                calibration.getBoardName(),
+                wsServer.getConnectionCount());
     }
 
     @Override
@@ -128,5 +153,41 @@ public final class SimplifiedAppManager implements LocalApiHandler {
                 r.bottomLeftKg(),
                 r.bottomRightKg(),
                 r.totalWeightKg());
+    }
+
+    /**
+     * Start a background thread that broadcasts readings to WebSocket clients.
+     * Only broadcasts if the reading has changed from the last broadcast.
+     */
+    private void startBroadcastThread() {
+        Thread broadcastThread = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(10); // Broadcast ~100 Hz, matching reading frequency
+                    
+                    if (!collecting) {
+                        continue;
+                    }
+
+                    var reading = collector.getLatestReading();
+                    if (reading.isPresent()) {
+                        SensorReadingKg current = reading.get();
+                        
+                        // Only broadcast if reading is different (timestamp change)
+                        if (lastBroadcastReading == null || 
+                            current.timestampMillis() != lastBroadcastReading.timestampMillis()) {
+                            wsServer.broadcast(current);
+                            lastBroadcastReading = current;
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }, "WebSocket-Broadcast-Thread");
+        
+        broadcastThread.setDaemon(true);
+        broadcastThread.start();
     }
 }

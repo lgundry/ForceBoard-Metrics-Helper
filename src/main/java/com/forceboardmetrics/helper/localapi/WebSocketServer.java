@@ -1,27 +1,33 @@
 package com.forceboardmetrics.helper.localapi;
 
-import com.forceboardmetrics.helper.processing.ProcessedReading;
+import com.forceboardmetrics.helper.boards.api.SensorReadingKg;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.Base64;
 import java.util.concurrent.CopyOnWriteArraySet;
+import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpExchange;
+import java.util.Set;
 
 /**
- * Simple WebSocket server for streaming processed readings to connected clients.
- * Uses a thread pool for connection management.
+ * WebSocket server for streaming live sensor readings to connected clients.
  * 
- * Note: This is a lightweight implementation. For production, consider
- * upgrading to Jetty or Tyrus for more robust WebSocket handling.
+ * WebSocket endpoint: ws://127.0.0.1:{port}/readings
+ * 
+ * Each client receives real-time SensorReadingKg updates as JSON:
+ * {"timestampMillis":1234567890,"topLeftKg":25.5,"topRightKg":26.3,...}
  */
 public final class WebSocketServer {
 
-    private volatile com.sun.net.httpserver.HttpServer server;
+    private volatile HttpServer server;
     private final int port;
     private final Set<WebSocketConnection> connections = new CopyOnWriteArraySet<>();
+    private final Gson gson = new GsonBuilder().serializeSpecialFloatingPointValues().create();
 
     public WebSocketServer(int port) {
         this.port = port;
@@ -40,19 +46,10 @@ public final class WebSocketServer {
             throw new IllegalStateException("Server already started");
         }
 
-        server = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", port), 50);
-        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(4));
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 50);
+        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(8));
 
-        server.createContext("/readings", exchange -> {
-            String upgrade = exchange.getRequestHeaders().getFirst("Upgrade");
-            if (upgrade != null && upgrade.equalsIgnoreCase("websocket")) {
-                handleWebSocketUpgrade(exchange);
-            } else {
-                exchange.sendResponseHeaders(400, 0);
-                exchange.close();
-            }
-        });
-
+        server.createContext("/readings", new WebSocketHandler(this));
         server.start();
     }
 
@@ -69,10 +66,10 @@ public final class WebSocketServer {
     }
 
     /**
-     * Broadcasts a processed reading to all connected clients as JSON.
+     * Broadcasts a sensor reading to all connected clients as JSON.
      */
-    public void broadcast(ProcessedReading reading) {
-        String json = formatReadingAsJson(reading);
+    public void broadcast(SensorReadingKg reading) {
+        String json = gson.toJson(reading);
         connections.forEach(conn -> conn.send(json));
     }
 
@@ -83,38 +80,172 @@ public final class WebSocketServer {
         return connections.size();
     }
 
-    private void handleWebSocketUpgrade(com.sun.net.httpserver.HttpExchange exchange) throws IOException {
-        // This is a simplified version. In production, use a proper WebSocket library.
-        // For now, we reject WebSocket upgrades and advise using the HTTP polling endpoints.
-        exchange.getResponseHeaders().set("Content-Type", "text/plain");
-        String msg = "WebSocket upgrade not yet implemented. Use HTTP polling: GET /status and GET /readings";
-        exchange.sendResponseHeaders(400, msg.length());
-        exchange.getResponseBody().write(msg.getBytes(StandardCharsets.UTF_8));
-        exchange.close();
+    void addConnection(WebSocketConnection conn) {
+        connections.add(conn);
     }
 
-    private String formatReadingAsJson(ProcessedReading reading) {
-        return String.format(
-                "{\"timestampMillis\":%d,\"topLeft\":%d,\"topRight\":%d,\"bottomLeft\":%d,\"bottomRight\":%d,\"valid\":%b,\"validationMessage\":\"%s\"}",
-                reading.timestampMillis(),
-                reading.topLeft(),
-                reading.topRight(),
-                reading.bottomLeft(),
-                reading.bottomRight(),
-                reading.valid(),
-                reading.getValidationMessage().replace("\"", "\\\""));
+    void removeConnection(WebSocketConnection conn) {
+        connections.remove(conn);
+    }
+
+    /**
+     * HTTP handler that upgrades connections to WebSocket.
+     */
+    private static class WebSocketHandler implements HttpHandler {
+        private final WebSocketServer server;
+
+        WebSocketHandler(WebSocketServer server) {
+            this.server = server;
+        }
+
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            String upgrade = exchange.getRequestHeaders().getFirst("Upgrade");
+            String connection = exchange.getRequestHeaders().getFirst("Connection");
+            String key = exchange.getRequestHeaders().getFirst("Sec-WebSocket-Key");
+            String version = exchange.getRequestHeaders().getFirst("Sec-WebSocket-Version");
+
+            // Validate WebSocket upgrade request
+            if (!("websocket".equalsIgnoreCase(upgrade) &&
+                  "Upgrade".equalsIgnoreCase(connection) &&
+                  key != null && key.length() > 0 &&
+                  "13".equals(version))) {
+                exchange.sendResponseHeaders(400, 0);
+                exchange.close();
+                return;
+            }
+
+            // Calculate accept key
+            String acceptKey = calculateAcceptKey(key);
+
+            // Send upgrade response
+            exchange.getResponseHeaders().set("Upgrade", "websocket");
+            exchange.getResponseHeaders().set("Connection", "Upgrade");
+            exchange.getResponseHeaders().set("Sec-WebSocket-Accept", acceptKey);
+            exchange.sendResponseHeaders(101, 0);
+
+            // Create WebSocket connection
+            WebSocketConnection conn = new WebSocketConnection(exchange);
+            server.addConnection(conn);
+
+            // Handle incoming frames from this connection
+            try {
+                conn.listen();
+            } finally {
+                server.removeConnection(conn);
+                conn.close();
+            }
+        }
+
+        private String calculateAcceptKey(String key) {
+            String magicString = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+            String toHash = key + magicString;
+            try {
+                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-1");
+                byte[] hash = md.digest(toHash.getBytes(StandardCharsets.UTF_8));
+                return Base64.getEncoder().encodeToString(hash);
+            } catch (java.security.NoSuchAlgorithmException e) {
+                throw new RuntimeException(e);
+            }
+        }
     }
 }
 
 /**
- * Placeholder WebSocket connection class. Would be fully implemented with a WebSocket library.
+ * Represents a single WebSocket connection.
+ * Handles reading frames from the client and sending frames to the client.
  */
 class WebSocketConnection {
-    void send(String message) {
-        // Implement actual WebSocket send
+    private final HttpExchange exchange;
+    private volatile boolean connected = true;
+
+    WebSocketConnection(HttpExchange exchange) {
+        this.exchange = exchange;
     }
 
+    /**
+     * Listen for incoming WebSocket frames (blocking).
+     * Most clients will only send ping frames or connection closes.
+     */
+    void listen() throws IOException {
+        try (var input = exchange.getRequestBody()) {
+            byte[] buffer = new byte[1024];
+            int bytesRead;
+            while (connected && (bytesRead = input.read(buffer)) != -1) {
+                // Parse WebSocket frames
+                // For now, we just listen for close frames
+                // Client is primarily receiving broadcasts, not sending data
+                if (bytesRead > 0 && buffer[0] == (byte) 0x88) {
+                    // Connection close frame
+                    connected = false;
+                }
+            }
+        }
+    }
+
+    /**
+     * Send a text message to this client as a WebSocket frame.
+     */
+    void send(String message) {
+        if (!connected) {
+            return;
+        }
+
+        try {
+            var output = exchange.getResponseBody();
+            byte[] payload = message.getBytes(StandardCharsets.UTF_8);
+            byte[] frame = createTextFrame(payload);
+            output.write(frame);
+            output.flush();
+        } catch (IOException e) {
+            connected = false;
+        }
+    }
+
+    /**
+     * Close this WebSocket connection.
+     */
     void close() {
-        // Implement actual close
+        connected = false;
+        try {
+            exchange.close();
+        } catch (Exception e) {
+            // Ignore any exception during close
+        }
+    }
+
+    /**
+     * Create a WebSocket text frame (unmasked, used for server-to-client).
+     * Frame format:
+     *   - FIN (1 bit) + RSV (3 bits) + Opcode (4 bits) = 1 byte (0x81 for text)
+     *   - MASK (1 bit) + Payload length (7 bits) = 1+ bytes
+     *   - Payload
+     */
+    private byte[] createTextFrame(byte[] payload) {
+        ByteBuffer buffer = ByteBuffer.allocate(payload.length + 10);
+
+        // Frame header: FIN=1, Opcode=1 (text)
+        buffer.put((byte) 0x81);
+
+        // Payload length
+        if (payload.length < 126) {
+            // 7-bit length (no mask)
+            buffer.put((byte) payload.length);
+        } else if (payload.length < 65536) {
+            // 16-bit length
+            buffer.put((byte) 126);
+            buffer.putShort((short) payload.length);
+        } else {
+            // 64-bit length
+            buffer.put((byte) 127);
+            buffer.putLong(payload.length);
+        }
+
+        buffer.put(payload);
+        buffer.flip();
+
+        byte[] result = new byte[buffer.remaining()];
+        buffer.get(result);
+        return result;
     }
 }

@@ -14,12 +14,13 @@ public class ManualTest {
         FakeBoard board = new FakeBoard();
         BoardCalibration calibration = BoardCalibration.wiiBalanceBoard();
 
-        // Create the app manager
-        SimplifiedAppManager app = new SimplifiedAppManager(board, calibration, 9090);
+        // Create the app manager (HTTP API on 9090, WebSocket on 9091)
+        SimplifiedAppManager app = new SimplifiedAppManager(board, calibration, 9090, 9091);
 
-        // Start the HTTP API server
+        // Start both API and WebSocket servers
         app.start();
         System.out.println("API server started on http://127.0.0.1:9090");
+        System.out.println("WebSocket server started on ws://127.0.0.1:9091/readings");
 
         // Connect and start collecting
         app.startCollecting();
@@ -31,11 +32,17 @@ public class ManualTest {
 
         // Run for 5 seconds
         System.out.println("\nCollecting for 5 seconds...");
+        System.out.println("\nOpen a browser and try:");
+        System.out.println("  HTTP polling: curl http://127.0.0.1:9090/readings");
+        System.out.println("  WebSocket client: wscat -c ws://127.0.0.1:9091/readings");
+        System.out.println("  Status: curl http://127.0.0.1:9090/status\n");
+        
         Thread.sleep(5000);
 
         // Print some stats
         System.out.println("\nCollection stats:");
         System.out.println("  Total readings collected: " + app.getCollector().getReadingCount());
+        System.out.println("  WebSocket clients connected: " + app.getWebSocketServer().getConnectionCount());
 
         // Print the latest reading
         System.out.println("\nLatest reading (in kg):");
